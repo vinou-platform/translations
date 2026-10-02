@@ -1,0 +1,46 @@
+#!/usr/bin/env php
+<?php
+/**
+ * Refreshes the local copy of translate.vinou.de outside of page requests.
+ *
+ *   vendor/bin/translations-pull --cache-dir=var/translations [--service=https://translate.vinou.de] [--lang=de,en]
+ *
+ * Asks the service regardless of the ttl. Exit code 1 if a language has
+ * neither a fresh nor an older copy, so a cronjob can report it.
+ */
+foreach ([__DIR__ . '/../../../autoload.php', __DIR__ . '/../vendor/autoload.php'] as $autoload) {
+	if (is_file($autoload)) {
+		require $autoload;
+		break;
+	}
+}
+
+use Vinou\Translations\Service\Cache;
+
+$options = getopt('', ['cache-dir:', 'service::', 'lang::']);
+if (empty($options['cache-dir'])) {
+	fwrite(STDERR, "Usage: translations-pull --cache-dir=<dir> [--service=<url>] [--lang=de,en,...]\n");
+	exit(2);
+}
+
+$cache = new Cache([
+	'baseUrl' => empty($options['service']) ? 'https://translate.vinou.de' : $options['service'],
+	'cacheDir' => $options['cache-dir'],
+	'timeout' => 10,
+	'client' => 'translations-pull',
+]);
+$languages = explode(',', empty($options['lang']) ? 'de,en,es,fr,it' : $options['lang']);
+
+$failed = false;
+foreach ($languages as $lang) {
+	$data = $cache->load(trim($lang), true);
+	$state = $cache->status([trim($lang)]);
+	$info = isset($state['languages'][trim($lang)]) ? $state['languages'][trim($lang)] : [];
+	printf("%s: %s%s\n",
+		$lang,
+		$data ? 'ok, ' . count($data) . ' keys' : 'NO COPY',
+		empty($info['error']) ? '' : ' (' . $info['error'] . ')'
+	);
+	$failed = $failed || !$data;
+}
+exit($failed ? 1 : 0);

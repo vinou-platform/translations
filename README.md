@@ -11,6 +11,7 @@ The following README documents the current status quo of translation definition 
 - [3. Standard object keys](#3-standard-object-keys)
 - [4. Object example](#4-object-example)
 - [5. Twig extension](#5-twig-extension)
+- [6. Translation service](#6-translation-service)
 - [Provider](#provider)
 
 ## 1. Contribution
@@ -151,6 +152,39 @@ Afterwards you can use the translate filter in your template like this:
     </a>
   </p>
 ```
+
+## 6. Translation service
+
+Instead of the bundled files the library can read the translations from
+[translate.vinou.de](https://translate.vinou.de). Texts then change without a
+new release and a `composer update` in every installation. Call once at
+bootstrap:
+
+```php
+\Vinou\Translations\Utilities\Translation::useService([
+    'baseUrl'  => 'https://translate.vinou.de',
+    'cacheDir' => __DIR__ . '/var/translations', // must be writable
+    'ttl'      => 900,  // seconds without asking the service
+    'timeout'  => 2,    // seconds per request, then the copy is kept
+    'client'   => 'shop.example.com',
+]);
+```
+
+Every request reads a local copy (a PHP file, kept by the opcache). When it is
+older than `ttl`, one process asks the service with `If-None-Match`; unchanged
+costs a `304` and no data. Nothing ever waits longer than `timeout`:
+
+| Situation | Result |
+|---|---|
+| service reachable, text changed | new copy is stored and used |
+| service down, slow or answering garbage | previous copy, retried after `retryAfter` (300 s) |
+| no copy yet and service down, or `cacheDir` not writable | bundled files of this package |
+
+Without `useService()` nothing changes. `Translation::getService()->status([...])`
+reports the state per language, `vendor/bin/translations-pull --cache-dir=...`
+refreshes the copy from a cronjob.
+
+Tests (PHP 7.2, no dependencies): `composer test`.
 
 ## Provider
 

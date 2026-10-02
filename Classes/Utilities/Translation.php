@@ -1,9 +1,14 @@
 <?php
 namespace Vinou\Translations\Utilities;
 
+use Vinou\Translations\Service\Cache;
 
 /**
  * Translation
+ *
+ * Reads the dictionaries bundled with this package. After useService() it
+ * reads the local copy of translate.vinou.de instead and keeps the bundled
+ * files as fallback, see Service\Cache.
  */
 class Translation {
 
@@ -13,6 +18,33 @@ class Translation {
 	public $extKey = 'vinou';
 
 	private $dictionary = [];
+
+	/**
+	 * Where each loaded language came from: "service" or "bundled".
+	 */
+	private $sources = [];
+
+	/**
+	 * @var Cache|null shared by all instances, set once at bootstrap
+	 */
+	private static $service = null;
+
+	/**
+	 * Takes the translations from translate.vinou.de, see Cache::__construct()
+	 * for the options. Call once at bootstrap; null switches back.
+	 *
+	 * @param array|null $options
+	 */
+	public static function useService($options) {
+		self::$service = $options ? new Cache($options) : null;
+	}
+
+	/**
+	 * @return Cache|null
+	 */
+	public static function getService() {
+		return self::$service;
+	}
 
 	public function __construct($countryCode = null) {
 		$this->llPath = __DIR__ . '/../../Resources/';
@@ -109,13 +141,28 @@ class Translation {
 		return $wine;
 	}
 
+	/**
+	 * Origin of the loaded languages, e.g. ['de' => 'service'].
+	 *
+	 * @return array
+	 */
+	public function getSources() {
+		return $this->sources;
+	}
+
 	protected function loadCountryCode($code, $setDefault = false) {
 		if (!isset($this->dictionary[$code])) {
-			$dictionary = json_decode(file_get_contents($this->llPath . $code . '.json'), true);
+			$dictionary = self::$service ? self::$service->load($code) : null;
+			$source = 'service';
+			if (!$dictionary) {
+				$dictionary = json_decode(file_get_contents($this->llPath . $code . '.json'), true);
+				$source = 'bundled';
+			}
 			if (!$dictionary)
 				return false;
 
 			$this->dictionary[$code] = $dictionary;
+			$this->sources[$code] = $source;
 
 			// Initialize lookups.
 			if (($code == $this->countryCode) || $setDefault) {
@@ -138,8 +185,10 @@ class Translation {
 
 	/**
 	 * @see Vinou Office services.helper.Localization::getHierarchical().
+	 *
+	 * Public so translate.vinou.de resolves paths with exactly this code.
 	 */
-	protected static function getHierarchical(/*array*/ $o, $key) {
+	public static function getHierarchical(/*array*/ $o, $key) {
 		$dict = $o;
 		$keys = is_array($key) ? $key : explode('.', $key);
 		$i = 0;
