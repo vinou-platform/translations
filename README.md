@@ -184,7 +184,12 @@ Without `useService()` nothing changes. `Translation::getService()->status([...]
 reports the state per language, `vendor/bin/translations-pull --cache-dir=...`
 refreshes the copy from a cronjob.
 
-Tests (PHP 7.2, no dependencies): `composer test`.
+Since 5.0.0 the texts are maintained in translate.vinou.de only. The files in `Resources/`
+are a snapshot of the service and nothing but the last fallback; they are refreshed
+occasionally, not with every change of a text. `vinou/api-connector` (3.6.0 and later)
+calls `useService()` itself and keeps the copy in `var/translations`.
+
+Requires PHP 8.2. Tests (no dependencies): `composer test`.
 
 ## Provider
 

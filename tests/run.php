@@ -1,6 +1,6 @@
 <?php
 /**
- * Tests for the translate.vinou.de cache. No dependencies, PHP 7.2:
+ * Tests for the translate.vinou.de cache. No dependencies:
  *
  *   php tests/run.php
  *

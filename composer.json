@@ -1,7 +1,7 @@
 {
     "name": "vinou/translations",
     "type": "library",
-    "description": "Vinou Translation files",
+    "description": "Vinou translations: client for translate.vinou.de with bundled fallback files",
     "keywords": [
         "Vinou",
         "Translations"
@@ -16,7 +16,7 @@
         "GPL-2.0+"
     ],
     "require": {
-        "php": ">=7.2"
+        "php": ">=8.2"
     },
     "autoload": {
         "psr-4": {

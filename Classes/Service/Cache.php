@@ -9,8 +9,6 @@ namespace Vinou\Translations\Service;
  * asks the service whether something has changed (If-None-Match, hard
  * timeout). Every failure keeps the previous copy; without any copy the
  * caller falls back to the files bundled with this package.
- *
- * Must stay PHP 7.2 compatible, it runs in api.vinou.de and in the shops.
  */
 class Cache {
 
