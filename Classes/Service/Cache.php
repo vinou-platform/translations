@@ -41,6 +41,7 @@ class Cache {
 	private $retryWithoutCopy;
 	private $timeout;
 	private $userAgent;
+	private $transport;
 
 	/**
 	 * @param array $options
@@ -56,6 +57,8 @@ class Cache {
 	 *              no copy at all (30)
 	 *   timeout    seconds for one request to a source (2)
 	 *   client     name of the consuming application, sent as user agent
+	 *   transport  "curl" or "stream"; default: curl if the extension is
+	 *              loaded, otherwise PHP streams (need allow_url_fopen)
 	 */
 	public function __construct(array $options) {
 		$sources = isset($options['sources']) ? (array)$options['sources'] : [];
@@ -75,6 +78,8 @@ class Cache {
 		$this->retryAfter = isset($options['retryAfter']) ? (int)$options['retryAfter'] : 300;
 		$this->retryWithoutCopy = isset($options['retryWithoutCopy']) ? (int)$options['retryWithoutCopy'] : 30;
 		$this->timeout = isset($options['timeout']) ? (float)$options['timeout'] : 2;
+		$this->transport = isset($options['transport']) ? $options['transport']
+			: (function_exists('curl_init') ? 'curl' : 'stream');
 		$this->userAgent = 'vinou-translations'
 			. (empty($options['client']) ? '' : ' (' . $options['client'] . ')');
 	}
@@ -118,6 +123,7 @@ class Cache {
 	public function status(array $languages) {
 		$status = [
 			'sources' => $this->sources,
+			'transport' => $this->transport,
 			'cacheDir' => $this->cacheDir,
 			'writable' => is_dir($this->cacheDir) && is_writable($this->cacheDir),
 			'languages' => [],
@@ -209,6 +215,9 @@ class Cache {
 	/**
 	 * One GET with a hard timeout.
 	 *
+	 * Uses curl where available: many hosters switch off allow_url_fopen, at
+	 * least for the command line, and PHP streams cannot open urls then.
+	 *
 	 * @return array [status code, body|false, response headers, problem]
 	 */
 	private function request($url, $etag) {
@@ -216,6 +225,50 @@ class Cache {
 		if ($etag)
 			$headers[] = 'If-None-Match: ' . $etag;
 
+		if ($this->transport === 'curl' && function_exists('curl_init'))
+			return $this->requestCurl($url, $headers);
+
+		if (!filter_var(ini_get('allow_url_fopen'), FILTER_VALIDATE_BOOLEAN))
+			return [0, false, [], 'no http client: curl extension missing and allow_url_fopen is off'];
+
+		return $this->requestStream($url, $headers);
+	}
+
+	private function requestCurl($url, array $headers) {
+		$responseHeaders = [];
+		$handle = curl_init($url);
+		curl_setopt_array($handle, [
+			CURLOPT_RETURNTRANSFER => true,
+			CURLOPT_HTTPHEADER => $headers,
+			CURLOPT_FOLLOWLOCATION => true,
+			CURLOPT_MAXREDIRS => 3,
+			CURLOPT_ENCODING => '',
+			CURLOPT_NOSIGNAL => true,
+			CURLOPT_CONNECTTIMEOUT_MS => (int)($this->timeout * 1000),
+			CURLOPT_TIMEOUT_MS => (int)($this->timeout * 1000),
+			CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
+			CURLOPT_HEADERFUNCTION => function ($handle, $line) use (&$responseHeaders) {
+				// A redirect starts a new header block; keep the last one only.
+				if (strpos($line, 'HTTP/') === 0)
+					$responseHeaders = [];
+				if (trim($line) !== '')
+					$responseHeaders[] = trim($line);
+				return strlen($line);
+			},
+		]);
+		$body = curl_exec($handle);
+		$code = (int)curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
+		$error = curl_error($handle);
+		if (PHP_VERSION_ID < 80000)
+			curl_close($handle);
+
+		if ($body === false)
+			return [0, false, [], $error ?: 'no response'];
+
+		return [$code, $body, $responseHeaders, 'HTTP ' . $code];
+	}
+
+	private function requestStream($url, array $headers) {
 		$context = stream_context_create([
 			'http' => [
 				'method' => 'GET',

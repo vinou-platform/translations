@@ -182,6 +182,8 @@ Order of every lookup:
    Without any copy `get()` returns `null`, the lookups `false`, and the next try follows after
    `retryWithoutCopy` (30 s).
 
+Requests use the curl extension; without it PHP streams, which need `allow_url_fopen`.
+
 A source is a base url that answers `GET <base>/<lang>` with the dictionary as JSON. The
 library does not know what is behind it. Shops use the service and the Vinou API as
 sources; the Vinou API itself uses the service as its only source, so nothing is circular.

@@ -71,7 +71,10 @@ $server = proc_open(
 for ($i = 0; $i < 50 && !@fsockopen('127.0.0.1', $port); $i++)
 	usleep(100000);
 
-$options = ['sources' => [$a, $b], 'cacheDir' => $cacheDir, 'ttl' => 900, 'retryAfter' => 300, 'retryWithoutCopy' => 30, 'timeout' => 1, 'client' => 'test'];
+// Both transports must pass: TRANSPORT=stream php tests/run.php
+$transport = getenv('TRANSPORT') ?: 'curl';
+echo 'Transport: ' . $transport . "\n";
+$options = ['transport' => $transport, 'sources' => [$a, $b], 'cacheDir' => $cacheDir, 'ttl' => 900, 'retryAfter' => 300, 'retryWithoutCopy' => 30, 'timeout' => 1, 'client' => 'test'];
 
 echo "Not configured\n";
 $translation = (function () { Translation::useService(null); return new Translation('de'); })();
