@@ -1,8 +1,8 @@
 # Vinou - Translations library
 
-> ***The Vinou platform itself depends on this library and therefore it is continuously integrated and right under development. Regarding this the translation files contains work on every period of our platform work.***
-
-The following README documents the current status quo of translation definition rules. Regarding the huge amount of language keys and other webprojects that are depending on older coding guidelines the translation files looks sometimes really confusing.
+The lookup library for the texts of the Vinou platform. The texts themselves are maintained in
+[translate.vinou.de](https://translate.vinou.de) and are not part of this package, see
+[6. Where the texts come from](#6-where-the-texts-come-from). Chapters 2 to 4 document the rules the keys follow.
 
 ### Table of contents
 
@@ -11,12 +11,12 @@ The following README documents the current status quo of translation definition 
 - [3. Standard object keys](#3-standard-object-keys)
 - [4. Object example](#4-object-example)
 - [5. Twig extension](#5-twig-extension)
-- [6. Translation service](#6-translation-service)
+- [6. Where the texts come from](#6-where-the-texts-come-from)
 - [Provider](#provider)
 
 ## 1. Contribution
 
-If you want to contribute, feel free to join and create pull request. We want to be sure that most of depending web projects could easily be updated, therefore it could take some time that your work is added. Feel free to contact us via PN, mail to kontakt@vinou.de or phone call to +49 61316245390.
+Texts are changed in translate.vinou.de, not in this repository. Questions: kontakt@vinou.de.
 
 ## 2. Coding Guidelines
 
@@ -153,41 +153,64 @@ Afterwards you can use the translate filter in your template like this:
   </p>
 ```
 
-## 6. Translation service
+## 6. Where the texts come from
 
-Instead of the bundled files the library can read the translations from
-[translate.vinou.de](https://translate.vinou.de). Texts then change without a
-new release and a `composer update` in every installation. Call once at
-bootstrap:
+Since 5.0.0 this package contains **no texts**. They are maintained in
+[translate.vinou.de](https://translate.vinou.de); the library keeps a local copy and
+refreshes it from an ordered list of sources. Call once at bootstrap:
 
 ```php
 \Vinou\Translations\Utilities\Translation::useService([
-    'baseUrl'  => 'https://translate.vinou.de',
+    'sources'  => [
+        'https://translate.vinou.de',          // asked first
+        'https://api.vinou.de/localization',   // asked if the first one fails
+    ],
     'cacheDir' => __DIR__ . '/var/translations', // must be writable
-    'ttl'      => 900,  // seconds without asking the service
-    'timeout'  => 2,    // seconds per request, then the copy is kept
+    'ttl'      => 3600, // seconds without asking a source
+    'timeout'  => 2,    // seconds per request
     'client'   => 'shop.example.com',
 ]);
 ```
 
-Every request reads a local copy (a PHP file, kept by the opcache). When it is
-older than `ttl`, one process asks the service with `If-None-Match`; unchanged
-costs a `304` and no data. Nothing ever waits longer than `timeout`:
+Order of every lookup:
 
-| Situation | Result |
-|---|---|
-| service reachable, text changed | new copy is stored and used |
-| service down, slow or answering garbage | previous copy, retried after `retryAfter` (300 s) |
-| no copy yet and service down, or `cacheDir` not writable | bundled files of this package |
+1. **Local copy** (a PHP file, kept by the opcache). It never expires, it only gets refreshed.
+2. No copy, or the copy is older than `ttl`: one process asks the **first source**
+   (`If-None-Match`, unchanged costs a `304` and no data).
+3. If that source is down, slow or answers garbage: the **next source**.
+4. No source answers: the previous copy stays, next try after `retryAfter` (300 s).
+   Without any copy `get()` returns `null`, the lookups `false`, and the next try follows after
+   `retryWithoutCopy` (30 s).
 
-Without `useService()` nothing changes. `Translation::getService()->status([...])`
-reports the state per language, `vendor/bin/translations-pull --cache-dir=...`
-refreshes the copy from a cronjob.
+A source is a base url that answers `GET <base>/<lang>` with the dictionary as JSON. The
+library does not know what is behind it. Shops use the service and the Vinou API as
+sources; the Vinou API itself uses the service as its only source, so nothing is circular.
 
-Since 5.0.0 the texts are maintained in translate.vinou.de only. The files in `Resources/`
-are a snapshot of the service and nothing but the last fallback; they are refreshed
-occasionally, not with every change of a text. `vinou/api-connector` (3.6.0 and later)
-calls `useService()` itself and keeps the copy in `var/translations`.
+An application that must never be without texts can add `'seedDir' => '/path'` with
+`<lang>.json` files of its own. They become the start copy if there is no copy and no
+source answers, and are never used again afterwards.
+
+Without `useService()` there are no texts. `vinou/api-connector` (3.6.0 and
+later) calls it itself and keeps the copy in `var/translations`.
+
+### Fetch on demand
+
+```bash
+vendor/bin/translations-pull                 # sources as above, target <project>/var/translations
+vendor/bin/translations-pull --cache-dir=/path --source=https://translate.vinou.de --lang=de,en
+```
+
+Asks the sources regardless of `ttl`; exit code 1 if a language has no copy at all. As
+composer command in a project:
+
+```json
+"scripts": { "translations:fetch": "translations-pull" }
+```
+
+`composer translations:fetch` in a deployment, before the page cache is cleared, makes sure
+the first visitor after the deployment already finds the texts.
+
+`Translation::getService()->status([...])` reports source, time and errors per language.
 
 Requires PHP 8.2. Tests (no dependencies): `composer test`.
 

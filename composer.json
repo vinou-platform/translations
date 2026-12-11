@@ -1,17 +1,19 @@
 {
     "name": "vinou/translations",
     "type": "library",
-    "description": "Vinou translations: client for translate.vinou.de with bundled fallback files",
+    "description": "Vinou translations: lookups and a local copy of the texts maintained in translate.vinou.de",
     "keywords": [
         "Vinou",
         "Translations"
     ],
     "homepage": "http://vinou.de",
-    "authors": [{
-        "name": "Vinou GmbH",
-        "role": "Developer",
-        "homepage": "https://www.vinou.de"
-    }],
+    "authors": [
+        {
+            "name": "Vinou GmbH",
+            "role": "Developer",
+            "homepage": "https://www.vinou.de"
+        }
+    ],
     "license": [
         "GPL-2.0+"
     ],
@@ -27,7 +29,6 @@
         "bin/translations-pull"
     ],
     "scripts": {
-        "test": "php tests/run.php",
-        "lint": "php -r \"\\$errors = false; foreach(glob('Resources/*.json') as \\$file) { \\$data = file_get_contents(\\$file); @json_decode(\\$data); if (json_last_error() !== JSON_ERROR_NONE) { \\$errors = true; echo PHP_EOL . 'Invalid localization file: ' . \\$file . PHP_EOL . json_last_error_msg() . PHP_EOL . PHP_EOL; } } if (!\\$errors) echo PHP_EOL . 'All localization files are valid.' . PHP_EOL . PHP_EOL; \""
+        "test": "php tests/run.php"
     }
 }

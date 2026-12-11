@@ -2,13 +2,22 @@
 namespace Vinou\Translations\Service;
 
 /**
- * Local copy of the translations served by translate.vinou.de.
+ * Local copy of the translations.
  *
- * A request never depends on the service: the dictionary is read from the
- * local cache file, and only when the copy is older than the ttl one process
- * asks the service whether something has changed (If-None-Match, hard
- * timeout). Every failure keeps the previous copy; without any copy the
- * caller falls back to the files bundled with this package.
+ * The texts are maintained in translate.vinou.de; this package holds no texts
+ * itself. A request reads the dictionary from the local copy. Only when the
+ * copy is older than the ttl one process asks the sources in the given order
+ * (If-None-Match, hard timeout) and takes the first usable answer:
+ *
+ *   1. local copy, never expires, only gets refreshed
+ *   2. first source, usually https://translate.vinou.de
+ *   3. further sources, for the shops https://api.vinou.de/localization
+ *   4. optional seed directory with <lang>.json files, only without any copy
+ *
+ * Every failure keeps the previous copy. The sources are plain base urls that
+ * answer GET <base>/<lang> with the dictionary as JSON; the library does not
+ * know which application is behind them, so the Vinou API can use it with
+ * the service as its only source.
  */
 class Cache {
 
@@ -18,41 +27,64 @@ class Cache {
 	 */
 	const REQUIRED_NAMESPACES = ['wineregions', 'winetypes', 'tastes', 'grapetypes'];
 
-	private $baseUrl;
+	/**
+	 * Sources of installations outside the Vinou API: the translation service,
+	 * then the Vinou API, which keeps a copy of the service.
+	 */
+	const DEFAULT_SOURCES = ['https://translate.vinou.de', 'https://api.vinou.de/localization'];
+
+	private $sources;
 	private $cacheDir;
+	private $seedDir;
 	private $ttl;
 	private $retryAfter;
+	private $retryWithoutCopy;
 	private $timeout;
 	private $userAgent;
 
 	/**
 	 * @param array $options
-	 *   baseUrl    (required) e.g. https://translate.vinou.de
+	 *   sources    (required) base urls in the order they are asked, e.g.
+	 *              ['https://translate.vinou.de', 'https://api.vinou.de/localization'];
+	 *              baseUrl with a single url is accepted as well
 	 *   cacheDir   (required) writable directory for the local copy
-	 *   ttl        seconds a copy is used without asking the service (900)
+	 *   seedDir    directory with <lang>.json files, used once if there is no
+	 *              copy and no source answers
+	 *   ttl        seconds a copy is used without asking the sources (900)
 	 *   retryAfter seconds to wait after a failed check (300)
-	 *   timeout    seconds for one request to the service (2)
+	 *   retryWithoutCopy seconds to wait after a failed check while there is
+	 *              no copy at all (30)
+	 *   timeout    seconds for one request to a source (2)
 	 *   client     name of the consuming application, sent as user agent
 	 */
 	public function __construct(array $options) {
-		if (empty($options['baseUrl']) || empty($options['cacheDir']))
-			throw new \InvalidArgumentException('Translation service needs baseUrl and cacheDir.');
+		$sources = isset($options['sources']) ? (array)$options['sources'] : [];
+		if (!$sources && !empty($options['baseUrl']))
+			$sources = [$options['baseUrl']];
+		$sources = array_values(array_filter(array_map(function ($url) {
+			return is_string($url) ? rtrim(trim($url), '/') : '';
+		}, $sources)));
 
-		$this->baseUrl = rtrim($options['baseUrl'], '/');
+		if (!$sources || empty($options['cacheDir']))
+			throw new \InvalidArgumentException('Translations need at least one source and a cacheDir.');
+
+		$this->sources = $sources;
 		$this->cacheDir = rtrim($options['cacheDir'], '/');
+		$this->seedDir = empty($options['seedDir']) ? null : rtrim($options['seedDir'], '/');
 		$this->ttl = isset($options['ttl']) ? (int)$options['ttl'] : 900;
 		$this->retryAfter = isset($options['retryAfter']) ? (int)$options['retryAfter'] : 300;
+		$this->retryWithoutCopy = isset($options['retryWithoutCopy']) ? (int)$options['retryWithoutCopy'] : 30;
 		$this->timeout = isset($options['timeout']) ? (float)$options['timeout'] : 2;
 		$this->userAgent = 'vinou-translations'
 			. (empty($options['client']) ? '' : ' (' . $options['client'] . ')');
 	}
 
 	/**
-	 * Dictionary of a language, refreshed from the service when due.
+	 * Dictionary of a language, refreshed from the sources when due.
 	 *
 	 * @param string $lang
-	 * @param bool $force check the service regardless of ttl
-	 * @return array|null null when neither cache nor service can deliver
+	 * @param bool $force ask the sources regardless of ttl
+	 * @return array|null null when neither copy, sources nor seed can deliver
 	 */
 	public function load($lang, $force = false) {
 		if (!self::isLanguage($lang) || !$this->ensureCacheDir())
@@ -63,9 +95,11 @@ class Cache {
 
 		if ($force || $this->isDue($data, $meta)) {
 			$lock = $this->lock($lang);
-			// Another process is already asking the service; use what is there.
+			// Another process is already asking the sources; use what is there.
 			if ($lock) {
 				$fresh = $this->refresh($lang, $data ? $meta : [], $meta);
+				if ($fresh === null && !$data)
+					$fresh = $this->seed($lang);
 				$this->unlock($lock);
 				if ($fresh !== null)
 					$data = $fresh;
@@ -83,7 +117,7 @@ class Cache {
 	 */
 	public function status(array $languages) {
 		$status = [
-			'service' => $this->baseUrl,
+			'sources' => $this->sources,
 			'cacheDir' => $this->cacheDir,
 			'writable' => is_dir($this->cacheDir) && is_writable($this->cacheDir),
 			'languages' => [],
@@ -94,6 +128,7 @@ class Cache {
 			$meta = $this->readMeta($lang);
 			$status['languages'][$lang] = [
 				'cached' => is_file($this->dataFile($lang)),
+				'source' => isset($meta['source']) ? $meta['source'] : null,
 				'etag' => isset($meta['etag']) ? $meta['etag'] : null,
 				'fetched' => self::date($meta, 'fetched'),
 				'checked' => self::date($meta, 'checked'),
@@ -104,27 +139,82 @@ class Cache {
 	}
 
 	private function isDue($data, array $meta) {
-		if (!$data || empty($meta['checked']))
+		if (!$data)
+			return $this->isDueWithoutCopy($meta);
+		if (empty($meta['checked']))
 			return true;
 		$wait = empty($meta['error']) ? $this->ttl : $this->retryAfter;
 		return time() - (int)$meta['checked'] >= $wait;
 	}
 
 	/**
-	 * Asks the service and stores a changed dictionary.
+	 * Without a copy the check is repeated sooner, but not on every request.
+	 */
+	private function isDueWithoutCopy(array $meta) {
+		return empty($meta['checked']) || time() - (int)$meta['checked'] >= $this->retryWithoutCopy;
+	}
+
+	/**
+	 * Asks the sources in order and stores a changed dictionary. A source that
+	 * fails is skipped; the errors of all sources are kept if none delivers.
 	 *
 	 * @param string $lang
-	 * @param array $cached meta of a usable local copy (sends its etag)
+	 * @param array $cached meta of a usable local copy (its etag is sent to the source it came from)
 	 * @param array $meta
 	 * @return array|null the new dictionary, null if unchanged or failed
 	 */
 	private function refresh($lang, array $cached, array $meta) {
 		$meta['checked'] = time();
 		$meta['error'] = null;
+		$errors = [];
+		$result = null;
 
+		foreach ($this->sources as $source) {
+			$etag = !empty($cached['etag']) && isset($cached['source']) && $cached['source'] === $source
+				? $cached['etag'] : null;
+
+			list($code, $body, $responseHeaders, $problem) = $this->request($source . '/' . $lang, $etag);
+
+			// Unchanged, keep the copy.
+			if ($code === 304) {
+				$errors = [];
+				break;
+			}
+
+			if ($code === 200 && $body !== false) {
+				$dictionary = json_decode($body, true);
+				$problem = self::validate($dictionary);
+				if (!$problem && !$this->writeData($lang, $dictionary, $source))
+					$problem = 'cache not writable';
+				if (!$problem) {
+					$meta['etag'] = self::header($responseHeaders, 'etag');
+					$meta['source'] = $source;
+					$meta['fetched'] = time();
+					$result = $dictionary;
+					$errors = [];
+					break;
+				}
+			}
+
+			$errors[] = $source . ': ' . $problem;
+		}
+
+		if ($errors)
+			$meta['error'] = implode('; ', $errors);
+
+		$this->writeMeta($lang, $meta);
+		return $result;
+	}
+
+	/**
+	 * One GET with a hard timeout.
+	 *
+	 * @return array [status code, body|false, response headers, problem]
+	 */
+	private function request($url, $etag) {
 		$headers = ['Accept: application/json', 'User-Agent: ' . $this->userAgent];
-		if (!empty($cached['etag']))
-			$headers[] = 'If-None-Match: ' . $cached['etag'];
+		if ($etag)
+			$headers[] = 'If-None-Match: ' . $etag;
 
 		$context = stream_context_create([
 			'http' => [
@@ -136,34 +226,40 @@ class Cache {
 			],
 		]);
 
-		$body = @file_get_contents($this->baseUrl . '/' . $lang, false, $context);
+		$body = @file_get_contents($url, false, $context);
 		$responseHeaders = isset($http_response_header) ? $http_response_header : [];
 		$code = self::statusCode($responseHeaders);
-		$result = null;
 
-		if ($code === 304) {
-			// Unchanged, keep the copy.
-		}
-		elseif ($code === 200 && $body !== false) {
-			$dictionary = json_decode($body, true);
-			$problem = self::validate($dictionary);
-			if ($problem)
-				$meta['error'] = $problem;
-			elseif (!$this->writeData($lang, $dictionary))
-				$meta['error'] = 'cache not writable';
-			else {
-				$meta['etag'] = self::header($responseHeaders, 'etag');
-				$meta['fetched'] = time();
-				$result = $dictionary;
-			}
-		}
-		else {
-			$error = error_get_last();
-			$meta['error'] = $code ? 'HTTP ' . $code : ($error ? $error['message'] : 'no response');
-		}
+		$error = error_get_last();
+		$problem = $code ? 'HTTP ' . $code : ($error ? $error['message'] : 'no response');
 
+		return [$code, $body, $responseHeaders, $problem];
+	}
+
+	/**
+	 * Start copy from the seed directory, for applications that must never be
+	 * without texts (the Vinou API). Only used while there is no copy.
+	 *
+	 * @return array|null
+	 */
+	private function seed($lang) {
+		if (!$this->seedDir)
+			return null;
+
+		$file = $this->seedDir . '/' . $lang . '.json';
+		if (!is_file($file))
+			return null;
+
+		$dictionary = json_decode((string)@file_get_contents($file), true);
+		if (self::validate($dictionary) || !$this->writeData($lang, $dictionary, 'seed'))
+			return null;
+
+		$meta = $this->readMeta($lang);
+		$meta['source'] = 'seed';
+		$meta['etag'] = null;
+		$meta['fetched'] = time();
 		$this->writeMeta($lang, $meta);
-		return $result;
+		return $dictionary;
 	}
 
 	/**
@@ -190,9 +286,9 @@ class Cache {
 	/**
 	 * Stored as PHP so the opcache keeps it, no json_decode per request.
 	 */
-	private function writeData($lang, array $dictionary) {
+	private function writeData($lang, array $dictionary, $source) {
 		$file = $this->dataFile($lang);
-		$code = "<?php\n// Generated from " . $this->baseUrl . '/' . $lang . ", do not edit.\nreturn "
+		$code = "<?php\n// Generated from " . $source . ", do not edit.\nreturn "
 			. var_export($dictionary, true) . ";\n";
 		if (!$this->writeAtomic($file, $code))
 			return false;

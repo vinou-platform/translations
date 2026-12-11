@@ -6,21 +6,26 @@ use Vinou\Translations\Service\Cache;
 /**
  * Translation
  *
- * Reads the dictionaries bundled with this package. After useService() it
- * reads the local copy of translate.vinou.de instead and keeps the bundled
- * files as fallback, see Service\Cache.
+ * Looks up texts in the dictionaries of translate.vinou.de. The package holds
+ * no texts itself: call useService() once at bootstrap, the dictionaries are
+ * then read from a local copy that is refreshed from the configured sources,
+ * see Service\Cache. Without useService(), or while no source has ever
+ * answered, get() returns null and the lookups false.
  */
 class Translation {
 
 	public $data = [];
 	public $countryCode = 'de';
+	/**
+	 * @deprecated The package no longer bundles language files (5.0.0). Unused.
+	 */
 	public $llPath = null;
 	public $extKey = 'vinou';
 
 	private $dictionary = [];
 
 	/**
-	 * Where each loaded language came from: "service" or "bundled".
+	 * Where each loaded language came from: the url of the source, or "seed".
 	 */
 	private $sources = [];
 
@@ -30,8 +35,8 @@ class Translation {
 	private static $service = null;
 
 	/**
-	 * Takes the translations from translate.vinou.de, see Cache::__construct()
-	 * for the options. Call once at bootstrap; null switches back.
+	 * Configures where the translations come from, see Cache::__construct()
+	 * for the options. Call once at bootstrap; null removes the configuration.
 	 *
 	 * @param array|null $options
 	 */
@@ -47,7 +52,6 @@ class Translation {
 	}
 
 	public function __construct($countryCode = null) {
-		$this->llPath = __DIR__ . '/../../Resources/';
 		if (!is_null($countryCode))
 			$this->countryCode = $countryCode;
 	}
@@ -78,6 +82,10 @@ class Translation {
 		if (is_null($countryCode))
 			$countryCode = $this->countryCode;
 		$this->loadCountryCode($countryCode);
+		// No dictionary (no source has ever answered): same result as an unknown key.
+		if (!isset($this->dictionary[$countryCode]))
+			return is_null($selector) ? [] : null;
+
 		$result = $this->dictionary[$countryCode];
 		if (!is_null($selector)) {
 			$result = self::getHierarchical($result, $selector);
@@ -142,7 +150,7 @@ class Translation {
 	}
 
 	/**
-	 * Origin of the loaded languages, e.g. ['de' => 'service'].
+	 * Origin of the loaded languages, e.g. ['de' => 'https://translate.vinou.de'].
 	 *
 	 * @return array
 	 */
@@ -153,16 +161,12 @@ class Translation {
 	protected function loadCountryCode($code, $setDefault = false) {
 		if (!isset($this->dictionary[$code])) {
 			$dictionary = self::$service ? self::$service->load($code) : null;
-			$source = 'service';
-			if (!$dictionary) {
-				$dictionary = json_decode(file_get_contents($this->llPath . $code . '.json'), true);
-				$source = 'bundled';
-			}
 			if (!$dictionary)
 				return false;
 
+			$status = self::$service->status([$code]);
 			$this->dictionary[$code] = $dictionary;
-			$this->sources[$code] = $source;
+			$this->sources[$code] = isset($status['languages'][$code]['source']) ? $status['languages'][$code]['source'] : null;
 
 			// Initialize lookups.
 			if (($code == $this->countryCode) || $setDefault) {

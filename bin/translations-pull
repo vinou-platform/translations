@@ -1,44 +1,62 @@
 #!/usr/bin/env php
 <?php
 /**
- * Refreshes the local copy of translate.vinou.de outside of page requests.
+ * Fetches the translations now, independent of page requests - for deployments and cronjobs.
  *
- *   vendor/bin/translations-pull --cache-dir=var/translations [--service=https://translate.vinou.de] [--lang=de,en]
+ *   vendor/bin/translations-pull [--cache-dir=var/translations] [--source=<url> ...] [--lang=de,en]
  *
- * Asks the service regardless of the ttl. Exit code 1 if a language has
- * neither a fresh nor an older copy, so a cronjob can report it.
+ * Without arguments the copy is written to <project>/var/translations and the sources are
+ * translate.vinou.de, then the Vinou API. In a project add a composer script to get
+ * "composer translations:fetch":
+ *
+ *   "scripts": { "translations:fetch": "translations-pull" }
+ *
+ * Asks the sources regardless of the ttl. Exit code 1 if a language has neither a fresh
+ * nor an older copy, so a deployment or cronjob can stop.
  */
-foreach ([__DIR__ . '/../../../autoload.php', __DIR__ . '/../vendor/autoload.php'] as $autoload) {
-	if (is_file($autoload)) {
-		require $autoload;
+$project = null;
+foreach ([__DIR__ . '/../../..', __DIR__ . '/../vendor'] as $vendor) {
+	if (is_file($vendor . '/autoload.php')) {
+		require $vendor . '/autoload.php';
+		$project = dirname(realpath($vendor));
 		break;
 	}
 }
 
 use Vinou\Translations\Service\Cache;
 
-$options = getopt('', ['cache-dir:', 'service::', 'lang::']);
-if (empty($options['cache-dir'])) {
-	fwrite(STDERR, "Usage: translations-pull --cache-dir=<dir> [--service=<url>] [--lang=de,en,...]\n");
-	exit(2);
+$options = getopt('', ['cache-dir::', 'source::', 'service::', 'lang::', 'help']);
+if (isset($options['help']) || !$project && empty($options['cache-dir'])) {
+	fwrite(STDERR, "Usage: translations-pull [--cache-dir=<dir>] [--source=<url> ...] [--lang=de,en,...]\n");
+	exit(isset($options['help']) ? 0 : 2);
 }
 
+$sources = isset($options['source']) ? (array)$options['source'] : [];
+if (!$sources && !empty($options['service']))
+	$sources = [$options['service']];
+if (!$sources)
+	$sources = Cache::DEFAULT_SOURCES;
+
+$cacheDir = empty($options['cache-dir']) ? $project . '/var/translations' : $options['cache-dir'];
+
 $cache = new Cache([
-	'baseUrl' => empty($options['service']) ? 'https://translate.vinou.de' : $options['service'],
-	'cacheDir' => $options['cache-dir'],
+	'sources' => $sources,
+	'cacheDir' => $cacheDir,
 	'timeout' => 10,
 	'client' => 'translations-pull',
 ]);
-$languages = explode(',', empty($options['lang']) ? 'de,en,es,fr,it' : $options['lang']);
+$languages = array_map('trim', explode(',', empty($options['lang']) ? 'de,en,es,fr,it' : $options['lang']));
 
+echo 'Target: ' . $cacheDir . "\n";
 $failed = false;
 foreach ($languages as $lang) {
-	$data = $cache->load(trim($lang), true);
-	$state = $cache->status([trim($lang)]);
-	$info = isset($state['languages'][trim($lang)]) ? $state['languages'][trim($lang)] : [];
-	printf("%s: %s%s\n",
+	$data = $cache->load($lang, true);
+	$state = $cache->status([$lang]);
+	$info = isset($state['languages'][$lang]) ? $state['languages'][$lang] : [];
+	printf("%s: %s%s%s\n",
 		$lang,
 		$data ? 'ok, ' . count($data) . ' keys' : 'NO COPY',
+		empty($info['source']) ? '' : ' from ' . $info['source'],
 		empty($info['error']) ? '' : ' (' . $info['error'] . ')'
 	);
 	$failed = $failed || !$data;

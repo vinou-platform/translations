@@ -1,0 +1,35 @@
+{
+	"yes": "Ja",
+	"no": "Nein",
+	"wineregions": {
+		"de": {
+			"1": "Ahr",
+			"2": "Baden"
+		}
+	},
+	"winetypes": {
+		"red": "Rotwein",
+		"white": "Weißwein"
+	},
+	"tastes": {
+		"1": "trocken",
+		"2": "halbtrocken"
+	},
+	"grapetypes": {
+		"1": {
+			"name": "Riesling"
+		},
+		"2": {
+			"name": "Dornfelder"
+		}
+	},
+	"countries": {
+		"de": "Deutschland"
+	},
+	"wine": {
+		"field": {
+			"name": "Name"
+		},
+		"hint": "Wein {wine.name}"
+	}
+}
